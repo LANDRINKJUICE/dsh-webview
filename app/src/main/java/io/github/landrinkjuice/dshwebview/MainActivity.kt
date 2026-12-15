@@ -59,7 +59,7 @@ class MainActivity : ComponentActivity() {
     private var webView: WebView? = null
 
     /** 加载状态：决定盖在 WebView 上是进度条还是错误页。 */
-    private var loadState by mutableStateOf(LoadState.Loading)
+    private var loadState by mutableStateOf<LoadState>(LoadState.Loading)
     private var progress by mutableStateOf(0f)
 
     override fun onCreate(savedInstanceState: Bundle?) {
