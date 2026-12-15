@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dsh</string>
+    <string name="connecting">正在连接 Dsh…</string>
+    <string name="error_title">连不上 Dsh</string>
+    <string name="error_hint">请先在 Eta 的「Linux 工具环境」里启动 Dsh（地址 %1$s）。壳子只负责显示，不负责启动。</string>
+    <string name="retry">重试</string>
+</resources>
