@@ -282,8 +282,8 @@ class MainActivity : ComponentActivity() {
              */
             override fun onShowFileChooser(
                 webView: WebView,
-                fileChooserParams: FileChooserParams,
                 resultCallback: ValueCallback<Array<Uri>>,
+                fileChooserParams: FileChooserParams,
             ): Boolean {
                 fileChooserCallback?.onReceiveValue(null)
                 fileChooserCallback = resultCallback
