@@ -301,8 +301,9 @@ class MainActivity : ComponentActivity() {
                 pendingCameraUri = null
                 return try {
                     val pick = fileChooserParams.createIntent()
-                    // 图片类型才给「拍照」入口；dsh 的输入框在可续聊时只收图片。
-                    val camera = if (wantsImage(fileChooserParams)) cameraIntent(webView.context) else null
+                    // Chrome 的文件选择器不管 accept 都会带「相机」入口，照它学：总是加。
+                    // dsh 的输入框只有子代理续聊才设 accept=image/*，普通会话 accept 为空。
+                    val camera = cameraIntent(webView.context)
                     val chooser = if (camera == null) {
                         pick
                     } else {
@@ -331,10 +332,6 @@ class MainActivity : ComponentActivity() {
         }
         onStateChange(LoadState.Loading)
     }
-
-    /** 这个文件选择请求是不是在要图片（空类型按任意处理，不算图片）。 */
-    private fun wantsImage(params: FileChooserParams): Boolean =
-        params.acceptTypes.any { it.startsWith("image/", ignoreCase = true) }
 
     /**
      * 构造「拍照」Intent：照片写到 cacheDir/camera 下，经 FileProvider 授权给相机 App。
