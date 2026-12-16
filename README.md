@@ -38,6 +38,13 @@ Eta（启停 dsh）                      这个 App
 Release 签名用仓库 secrets 里的 keystore（`KEYSTORE_PATH` / `KEYSTORE_PASSWORD` /
 `KEY_ALIAS` / `KEY_PASSWORD`）；没有时退回 debug 签名，不阻断构建。
 
+## 已知边界
+
+- **文件选择**：已实现 `onShowFileChooser`，`<input type="file">` 会弹出系统选择器。
+- **主题**：dsh 的主题写在 `body[data-ds-dark-theme]` 上，壳子读它来切换系统栏图标颜色与底色，
+  避免「深色页面 + 白色状态栏」。
+- **图标位置**：右上角那颗「展开右栏」按钮属于 dsh 自己的 header corner 布局，壳子不改页面。
+
 ## 几个实现上的取舍
 
 - **明文 HTTP 只对回环放开**：`network_security_config.xml` 里只给 `127.0.0.1` 与

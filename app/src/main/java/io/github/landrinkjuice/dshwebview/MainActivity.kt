@@ -1,13 +1,18 @@
 package io.github.landrinkjuice.dshwebview
 
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebChromeClient.FileChooserParams
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -15,6 +20,7 @@ import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,7 +40,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -44,6 +53,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
 
 /**
  * 单页 WebView 壳：只做一件事——把 dsh 的网页面板原样显示出来。
@@ -62,12 +72,59 @@ class MainActivity : ComponentActivity() {
     private var loadState by mutableStateOf<LoadState>(LoadState.Loading)
     private var progress by mutableStateOf(0f)
 
+    /**
+     * 页面当前是不是深色主题。
+     *
+     * dsh 的主题由它自己决定（system / light / dark，存服务端设置），
+     * 壳子的系统栏与底色必须跟着它走，否则就会出现「深色页面 + 白色状态栏」。
+     * 页面把主题写在 `body[data-ds-dark-theme]` 上，这里读它。
+     */
+    private var pageDark by mutableStateOf(
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES,
+    )
+
+    /** WebView 的文件选择回调：`<input type="file">` 会走到这里。 */
+    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val callback = fileChooserCallback
+        fileChooserCallback = null
+        if (callback == null) return@registerForActivityResult
+        val data = result.data
+        if (result.resultCode != RESULT_OK || data == null) {
+            callback.onReceiveValue(null)
+            return@registerForActivityResult
+        }
+        val clip = data.clipData
+        val uris: Array<Uri> = when {
+            clip != null -> Array(clip.itemCount) { index -> clip.getItemAt(index).uri }
+            data.data != null -> arrayOf(data.data!!)
+            else -> emptyArray()
+        }
+        callback.onReceiveValue(uris)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MaterialTheme {
-                Scaffold { padding ->
+            // 壳子自身的配色只用来填系统栏与加载/错误页，真正的界面在 WebView 里。
+            MaterialTheme(
+                colorScheme = if (pageDark) darkColorScheme() else lightColorScheme(),
+            ) {
+                LaunchedEffect(pageDark) {
+                    // 系统栏图标颜色跟着页面主题走，避免深色页面配深色图标。
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = !pageDark
+                        isAppearanceLightNavigationBars = !pageDark
+                    }
+                }
+                Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ) { padding ->
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -80,6 +137,7 @@ class MainActivity : ComponentActivity() {
                             },
                             onProgress = { progress = it },
                             onStateChange = { loadState = it },
+                            onThemeChange = { pageDark = it },
                         )
                         when (val state = loadState) {
                             LoadState.Loading -> LoadingOverlay(progress)
@@ -114,11 +172,12 @@ class MainActivity : ComponentActivity() {
         onCreated: (WebView) -> Unit,
         onProgress: (Float) -> Unit,
         onStateChange: (LoadState) -> Unit,
+        onThemeChange: (Boolean) -> Unit,
     ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
-                createWebView(context, onProgress, onStateChange).also(onCreated)
+                createWebView(context, onProgress, onStateChange, onThemeChange).also(onCreated)
             },
         )
     }
@@ -128,6 +187,7 @@ class MainActivity : ComponentActivity() {
         context: Context,
         onProgress: (Float) -> Unit,
         onStateChange: (LoadState) -> Unit,
+        onThemeChange: (Boolean) -> Unit,
     ): WebView = WebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -137,8 +197,7 @@ class MainActivity : ComponentActivity() {
             javaScriptEnabled = true
             domStorageEnabled = true // dsh 的登录态与会话偏好存在 localStorage，必须开
             databaseEnabled = true
-            // 固定 origin 才能让 localStorage 长期有效：这里不启用 file:// 访问，
-            // 也不改写 UA 里的 origin，避免把「同一站点」拆成两个。
+            // 固定 origin 才能让 localStorage 长期有效：这里不启用 file:// 访问。
             allowFileAccess = false
             allowContentAccess = false
             mediaPlaybackRequiresUserGesture = false
@@ -146,9 +205,10 @@ class MainActivity : ComponentActivity() {
             loadWithOverviewMode = false
             builtInZoomControls = false
             displayZoomControls = false
-            // 面板是桌面优先的布局，用桌面 UA 拿到的信息密度更合适。
-            userAgentString = "$userAgentString DshWebView/1.0"
+            // 不改 UA：dsh 按 UA 判断手机/平板，多一个后缀就可能换一套布局。
         }
+        // WebView 默认白底，深色页面加载前会闪一下白；透明后露出壳子的主题底色。
+        setBackgroundColor(android.graphics.Color.TRANSPARENT)
         // cookie 必须持久化：dsh 的会话 cookie 是 SameSite=Strict，重启 App 后还要用。
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
@@ -175,6 +235,11 @@ class MainActivity : ComponentActivity() {
             override fun onPageFinished(view: WebView, url: String?) {
                 onProgress(1f)
                 onStateChange(LoadState.Ready)
+                // 页面自己决定主题；读 body 上的标记并持续观察它变化。
+                view.evaluateJavascript(READ_THEME_JS) { value ->
+                    onThemeChange(value == "true")
+                }
+                view.evaluateJavascript(OBSERVE_THEME_JS, null)
             }
 
             override fun onReceivedError(
@@ -205,9 +270,40 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-        webChromeClient = object : android.webkit.WebChromeClient() {
+        webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
                 onProgress(newProgress / 100f)
+            }
+
+            /**
+             * 让 `<input type="file">` 真正弹出系统选择器。
+             *
+             * WebView 默认不处理文件选择，点了没反应——用户会以为「只能 @ 引用文件」。
+             */
+            override fun onShowFileChooser(
+                webView: WebView,
+                fileChooserParams: FileChooserParams,
+                resultCallback: ValueCallback<Array<Uri>>,
+            ): Boolean {
+                fileChooserCallback?.onReceiveValue(null)
+                fileChooserCallback = resultCallback
+                return try {
+                    fileChooserLauncher.launch(fileChooserParams.createIntent())
+                    true
+                } catch (_: ActivityNotFoundException) {
+                    fileChooserCallback = null
+                    resultCallback.onReceiveValue(null)
+                    false
+                }
+            }
+
+            /** 页面主题变化时通过 console 记号通知壳子（不引 JS 桥）。 */
+            override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
+                val text = message.message()
+                if (text.startsWith(THEME_MARKER)) {
+                    onThemeChange(text.removePrefix(THEME_MARKER) == "dark")
+                }
+                return false
             }
         }
         onStateChange(LoadState.Loading)
@@ -286,6 +382,25 @@ class MainActivity : ComponentActivity() {
          * 换端口时这里和 Eta 的 `DshRuntimeManager.PANEL_PORT` 要一起改。
          */
         private const val PANEL_URL = "http://127.0.0.1:4097/"
+
+        /** 页面把主题写在 body[data-ds-dark-theme] 上（dsh 的 theme 包约定）。 */
+        private const val READ_THEME_JS =
+            "(function(){return document.body && document.body.hasAttribute('data-ds-dark-theme') ? 'true' : 'false'})()"
+
+        /** 主题切换后通过 console 记号告诉壳子，省掉轮询。 */
+        private const val OBSERVE_THEME_JS = """
+            (function(){
+              if (window.__dshShellThemeHooked) return;
+              window.__dshShellThemeHooked = true;
+              var report = function(){
+                console.log('DSH_THEME:' + (document.body && document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light'));
+              };
+              report();
+              new MutationObserver(report).observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] });
+            })();
+        """
+
+        private const val THEME_MARKER = "DSH_THEME:"
     }
 }
 
