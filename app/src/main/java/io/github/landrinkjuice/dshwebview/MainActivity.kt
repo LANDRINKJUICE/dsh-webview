@@ -2,11 +2,13 @@ package io.github.landrinkjuice.dshwebview
 
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
+import android.provider.MediaStore
 import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -53,7 +55,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
+import java.io.File
 
 /**
  * 单页 WebView 壳：只做一件事——把 dsh 的网页面板原样显示出来。
@@ -84,21 +88,28 @@ class MainActivity : ComponentActivity() {
     /** WebView 的文件选择回调：`<input type="file">` 会走到这里。 */
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
 
+    /** 这次文件选择如果走了拍照，结果不在 data 里，而是在这里。 */
+    private var pendingCameraUri: Uri? = null
+
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         val callback = fileChooserCallback
         fileChooserCallback = null
         if (callback == null) return@registerForActivityResult
-        val data = result.data
-        if (result.resultCode != RESULT_OK || data == null) {
+        val cameraUri = pendingCameraUri
+        pendingCameraUri = null
+        if (result.resultCode != RESULT_OK) {
             callback.onReceiveValue(null)
             return@registerForActivityResult
         }
-        val clip = data.clipData
+        val data = result.data
+        val clip = data?.clipData
         val uris: Array<Uri> = when {
             clip != null -> Array(clip.itemCount) { index -> clip.getItemAt(index).uri }
-            data.data != null -> arrayOf(data.data!!)
+            data?.data != null -> arrayOf(data.data!!)
+            // 拍照：相机把图写到 EXTRA_OUTPUT，回调里没有 data。
+            cameraUri != null -> arrayOf(cameraUri)
             else -> emptyArray()
         }
         callback.onReceiveValue(uris)
@@ -289,11 +300,23 @@ class MainActivity : ComponentActivity() {
             ): Boolean {
                 fileChooserCallback?.onReceiveValue(null)
                 fileChooserCallback = resultCallback
+                pendingCameraUri = null
                 return try {
-                    fileChooserLauncher.launch(fileChooserParams.createIntent())
+                    val pick = fileChooserParams.createIntent()
+                    // 图片类型才给「拍照」入口；dsh 的输入框在可续聊时只收图片。
+                    val camera = if (wantsImage(fileChooserParams)) cameraIntent(webView.context) else null
+                    val chooser = if (camera == null) {
+                        pick
+                    } else {
+                        Intent.createChooser(pick, null).apply {
+                            putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(camera))
+                        }
+                    }
+                    fileChooserLauncher.launch(chooser)
                     true
                 } catch (_: ActivityNotFoundException) {
                     fileChooserCallback = null
+                    pendingCameraUri = null
                     resultCallback.onReceiveValue(null)
                     false
                 }
@@ -309,6 +332,32 @@ class MainActivity : ComponentActivity() {
             }
         }
         onStateChange(LoadState.Loading)
+    }
+
+    /** 这个文件选择请求是不是在要图片（空类型按任意处理，不算图片）。 */
+    private fun wantsImage(params: FileChooserParams): Boolean =
+        params.acceptTypes.any { it.startsWith("image/", ignoreCase = true) }
+
+    /**
+     * 构造「拍照」Intent：照片写到 cacheDir/camera 下，经 FileProvider 授权给相机 App。
+     *
+     * 不声明 CAMERA 权限：ACTION_IMAGE_CAPTURE 由相机 App 自己拍，本 App 只接收文件，
+     * 声明了反而要先做运行时授权。
+     */
+    private fun cameraIntent(context: Context): Intent? {
+        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+        val file = File(dir, "shot-${System.currentTimeMillis()}.jpg")
+        val uri = runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrNull() ?: return null
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+            putExtra(MediaStore.EXTRA_OUTPUT, uri)
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            clipData = ClipData.newRawUri("", uri)
+        }
+        if (intent.resolveActivity(context.packageManager) == null) return null
+        pendingCameraUri = uri
+        return intent
     }
 
     private fun isPanelUrl(uri: Uri): Boolean {
