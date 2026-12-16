@@ -12,8 +12,8 @@ Eta（启停 dsh）                      这个 App
 ```
 
 - **启停全在 Eta**：壳子不管理进程。dsh 没在跑时它会显示「连不上」，并提示先去 Eta 启动。
-- **不需要 token**：Eta 装进 dsh 的 `dsh-eta-panel` 插件会把回环来源的请求认作 owner，
-  页面直接进，没有登录页。
+- **登录靠 Eta 传链接**：Eta 从 dsh 启动日志里取官方 `?token=` 链接，通过 `Intent` extra `url`
+  交给本壳；第一次打开即种下 30 天 Cookie，之后直接进。壳子不再依赖任何 dsh 插件。
 - **页面不改动**：WebView 加载的就是 dsh 自己的前端，UI 与浏览器里完全一致。
 
 ## 端口约定
@@ -49,8 +49,7 @@ Release 签名用仓库 secrets 里的 keystore（`KEYSTORE_PATH` / `KEYSTORE_PA
 
 - **明文 HTTP 只对回环放开**：`network_security_config.xml` 里只给 `127.0.0.1` 与
   `localhost` 开了 `cleartextTrafficPermitted`，其余域仍然要求 HTTPS。
-- **cookie 与 localStorage 持久化**：dsh 的会话 cookie 是 `SameSite=Strict`，
-  WebView 必须允许持久化，否则每次冷启都要重新进一次。
+- **cookie 持久化**：`onPause` 会调 `CookieManager.flush()`；不落盘的话冷启动会丢登录态。
 - **外部链接交给系统浏览器**：面板里的文档、GitHub 等链接不在壳内打开，
   免得变成「没有地址栏、退不回去」的浏览器。
 - **失败要说清原因**：连不上时显示实际错误与目标地址，而不是白屏。
