@@ -31,11 +31,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -151,7 +149,7 @@ class MainActivity : ComponentActivity() {
                             onThemeChange = { pageDark = it },
                         )
                         when (val state = loadState) {
-                            LoadState.Loading -> LoadingOverlay(progress)
+                            LoadState.Loading -> LoadingBar(progress)
                             is LoadState.Failed -> ErrorOverlay(
                                 reason = state.reason,
                                 onRetry = {
@@ -365,21 +363,14 @@ class MainActivity : ComponentActivity() {
         return host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1"
     }
 
-    /** 加载中：细进度条 + 一行说明，盖在 WebView 上面。 */
+    /**
+     * 加载中只画顶部一条细进度条。
+     *
+     * 不能自己再加转圈和「正在连接 Dsh…」：dsh 页面自己有加载屏（HARNESS + Loading plugins…），
+     * 两个转圈叠在一起会撞。页面自己会报加载状态，壳子只留顶上的细条。
+     */
     @Composable
-    private fun BoxScope.LoadingOverlay(progress: Float) {
-        // 直接吃外层 Box 的作用域：再套一层 Box，下面的 align 会指到内层，进度条就跑到中间去了。
-        Column(
-            modifier = Modifier.align(Alignment.Center),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            CircularProgressIndicator(modifier = Modifier.size(36.dp))
-            Text(
-                text = stringResource(R.string.connecting),
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(top = 16.dp),
-            )
-        }
+    private fun BoxScope.LoadingBar(progress: Float) {
         AnimatedVisibility(visible = progress in 0.01f..0.99f, modifier = Modifier.align(Alignment.TopCenter)) {
             LinearProgressIndicator(
                 progress = { progress },
