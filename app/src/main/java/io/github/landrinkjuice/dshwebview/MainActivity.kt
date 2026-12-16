@@ -75,6 +75,14 @@ class MainActivity : ComponentActivity() {
     private var progress by mutableStateOf(0f)
 
     /**
+     * 本次要打开的地址。
+     *
+     * Eta 会把带凭证的登录链接（`?token=`）通过 Intent extra 传进来；
+     * 直接启动时就是面板根地址，靠已经种下的 Cookie 进入。
+     */
+    private var initialUrl by mutableStateOf(PANEL_URL)
+
+    /**
      * 页面当前是不是深色主题。
      *
      * dsh 的主题由它自己决定（system / light / dark，存服务端设置），
@@ -118,6 +126,7 @@ class MainActivity : ComponentActivity() {
         // 构造期读 resources 不可靠（Activity 尚未 attach）；到 onCreate 再取系统夜间模式兜底。
         pageDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
+        incomingUrl(intent)?.let { initialUrl = it }
         enableEdgeToEdge()
         setContent {
             // 壳子自身的配色只用来填系统栏与加载/错误页，真正的界面在 WebView 里。
@@ -142,10 +151,14 @@ class MainActivity : ComponentActivity() {
                         DshWebView(
                             onCreated = { created ->
                                 webView = created
-                                created.loadUrl(PANEL_URL)
+                                created.loadUrl(initialUrl)
                             },
                             onProgress = { progress = it },
-                            onStateChange = { loadState = it },
+                            onStateChange = { state ->
+                                loadState = state
+                                // 登录链接用过即回到根地址：Cookie 已种下，刷新/重试都走根地址。
+                                if (state == LoadState.Ready) initialUrl = PANEL_URL
+                            },
                             onThemeChange = { pageDark = it },
                         )
                         when (val state = loadState) {
@@ -155,7 +168,7 @@ class MainActivity : ComponentActivity() {
                                 onRetry = {
                                     loadState = LoadState.Loading
                                     progress = 0f
-                                    webView?.loadUrl(PANEL_URL)
+                                    webView?.loadUrl(initialUrl)
                                 },
                             )
                             LoadState.Ready -> Unit
@@ -166,6 +179,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val url = incomingUrl(intent) ?: return
+        initialUrl = url
+        loadState = LoadState.Loading
+        progress = 0f
+        webView?.loadUrl(url)
+    }
+
+    override fun onPause() {
+        // Cookie 默认异步落盘；不 flush 的话冷启动可能丢登录态（表现为又回到登录页）。
+        CookieManager.getInstance().flush()
+        super.onPause()
+    }
+
     override fun onDestroy() {
         // WebView 必须显式销毁，否则它会一直持有 Activity 并漏掉整个页面树。
         webView?.let { view ->
@@ -174,6 +203,14 @@ class MainActivity : ComponentActivity() {
         }
         webView = null
         super.onDestroy()
+    }
+
+    /** 从 Intent 里取 Eta 传来的登录链接；没有就返回 null。 */
+    private fun incomingUrl(intent: Intent?): String? {
+        val extra = intent?.getStringExtra(EXTRA_URL)
+        if (!extra.isNullOrBlank()) return extra
+        val data = intent?.dataString
+        return data?.takeIf { it.startsWith("http://127.0.0.1") || it.startsWith("http://localhost") }
     }
 
     @Composable
@@ -421,6 +458,9 @@ class MainActivity : ComponentActivity() {
          * 换端口时这里和 Eta 的 `DshRuntimeManager.PANEL_PORT` 要一起改。
          */
         private const val PANEL_URL = "http://127.0.0.1:4097/"
+
+        /** Eta 传登录链接用的 extra 名；三个壳保持一致。 */
+        private const val EXTRA_URL = "url"
 
         /** 页面把主题写在 body[data-ds-dark-theme] 上（dsh 的 theme 包约定）。 */
         private const val READ_THEME_JS =
