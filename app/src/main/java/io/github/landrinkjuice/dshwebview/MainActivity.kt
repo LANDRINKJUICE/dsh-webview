@@ -23,12 +23,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -36,7 +40,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -130,23 +133,21 @@ class MainActivity : ComponentActivity() {
                 colorScheme = if (pageDark) darkColorScheme() else lightColorScheme(),
             ) {
                 LaunchedEffect(pageBackground) {
-                    // 系统栏图标颜色跟着页面背景亮度走；底色直接用页面的颜色，
-                    // 状态栏/导航栏与页面之间就没有白边。
+                    // 只调系统栏图标明暗；不设 statusBarColor/navigationBarColor——
+                    // targetSdk 35 起系统强制 edge-to-edge，设了也会被忽略。
                     WindowCompat.getInsetsController(window, window.decorView).apply {
                         isAppearanceLightStatusBars = !pageDark
                         isAppearanceLightNavigationBars = !pageDark
                     }
-                    window.statusBarColor = pageBackground
-                    window.navigationBarColor = pageBackground
                 }
-                Scaffold(
-                    containerColor = androidx.compose.ui.graphics.Color(pageBackground),
-                ) { padding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(padding),
-                    ) {
+                // 不用 Scaffold：它按 insets 内缩，页面就会「边缘没显示全」，
+                // 状态栏位置露出的容器色也就是那条白边。全屏铺开交给页面自己处理。
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(androidx.compose.ui.graphics.Color(pageBackground)),
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                         DshWebView(
                             onCreated = { created ->
                                 webView = created
@@ -405,7 +406,13 @@ class MainActivity : ComponentActivity() {
      */
     @Composable
     private fun BoxScope.LoadingBar(progress: Float) {
-        AnimatedVisibility(visible = progress in 0.01f..0.99f, modifier = Modifier.align(Alignment.TopCenter)) {
+        AnimatedVisibility(
+            visible = progress in 0.01f..0.99f,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                // 全屏后进度条会被状态栏压住，补回系统栏内缩。
+                .windowInsetsPadding(WindowInsets.statusBars),
+        ) {
             LinearProgressIndicator(
                 progress = { progress },
                 modifier = Modifier.fillMaxWidth(),
