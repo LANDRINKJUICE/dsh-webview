@@ -79,10 +79,7 @@ class MainActivity : ComponentActivity() {
      * 壳子的系统栏与底色必须跟着它走，否则就会出现「深色页面 + 白色状态栏」。
      * 页面把主题写在 `body[data-ds-dark-theme]` 上，这里读它。
      */
-    private var pageDark by mutableStateOf(
-        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES,
-    )
+    private var pageDark by mutableStateOf(true)
 
     /** WebView 的文件选择回调：`<input type="file">` 会走到这里。 */
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -109,6 +106,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 构造期读 resources 不可靠（Activity 尚未 attach）；到 onCreate 再取系统夜间模式兜底。
+        pageDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
         enableEdgeToEdge()
         setContent {
             // 壳子自身的配色只用来填系统栏与加载/错误页，真正的界面在 WebView 里。
@@ -199,7 +199,8 @@ class MainActivity : ComponentActivity() {
             databaseEnabled = true
             // 固定 origin 才能让 localStorage 长期有效：这里不启用 file:// 访问。
             allowFileAccess = false
-            allowContentAccess = false
+            // 文件选择返回的是 content:// URI，这个开关必须开（默认 true，上一版误设成了 false）。
+            allowContentAccess = true
             mediaPlaybackRequiresUserGesture = false
             useWideViewPort = true
             loadWithOverviewMode = false
@@ -237,7 +238,8 @@ class MainActivity : ComponentActivity() {
                 onStateChange(LoadState.Ready)
                 // 页面自己决定主题；读 body 上的标记并持续观察它变化。
                 view.evaluateJavascript(READ_THEME_JS) { value ->
-                    onThemeChange(value == "true")
+                    // evaluateJavascript 的字符串结果会带 JSON 引号（"true"），要脱掉再比。
+                    onThemeChange(value?.trim('"') == "true")
                 }
                 view.evaluateJavascript(OBSERVE_THEME_JS, null)
             }
