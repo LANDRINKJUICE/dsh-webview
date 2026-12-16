@@ -5,7 +5,6 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.MediaStore
@@ -75,13 +74,22 @@ class MainActivity : ComponentActivity() {
     private var progress by mutableStateOf(0f)
 
     /**
-     * 页面当前是不是深色主题。
+     * 页面实际的背景色（ARGB）。
      *
-     * dsh 的主题由它自己决定（system / light / dark，存服务端设置），
-     * 壳子的系统栏与底色必须跟着它走，否则就会出现「深色页面 + 白色状态栏」。
-     * 页面把主题写在 `body[data-ds-dark-theme]` 上，这里读它。
+     * 不按 prefers-color-scheme 猜：dsh 的主题是它自己的设置（system/light/dark），
+     * 跟系统深浅不一定一致，猜错就在状态栏与页面之间留一条白边。
+     * 这里直接读页面 body 的 computed background-color。
      */
-    private var pageDark by mutableStateOf(true)
+    private var pageBackground by mutableStateOf(0xFF151517.toInt())
+
+    /** 页面背景是深色吗——决定系统栏图标用亮还是暗。 */
+    private val pageDark: Boolean
+        get() {
+            val r = (pageBackground shr 16) and 0xFF
+            val g = (pageBackground shr 8) and 0xFF
+            val b = pageBackground and 0xFF
+            return (r * 299 + g * 587 + b * 114) / 1000 < 128
+        }
 
     /** WebView 的文件选择回调：`<input type="file">` 会走到这里。 */
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -115,24 +123,24 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 构造期读 resources 不可靠（Activity 尚未 attach）；到 onCreate 再取系统夜间模式兜底。
-        pageDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
         enableEdgeToEdge()
         setContent {
             // 壳子自身的配色只用来填系统栏与加载/错误页，真正的界面在 WebView 里。
             MaterialTheme(
                 colorScheme = if (pageDark) darkColorScheme() else lightColorScheme(),
             ) {
-                LaunchedEffect(pageDark) {
-                    // 系统栏图标颜色跟着页面主题走，避免深色页面配深色图标。
+                LaunchedEffect(pageBackground) {
+                    // 系统栏图标颜色跟着页面背景亮度走；底色直接用页面的颜色，
+                    // 状态栏/导航栏与页面之间就没有白边。
                     WindowCompat.getInsetsController(window, window.decorView).apply {
                         isAppearanceLightStatusBars = !pageDark
                         isAppearanceLightNavigationBars = !pageDark
                     }
+                    window.statusBarColor = pageBackground
+                    window.navigationBarColor = pageBackground
                 }
                 Scaffold(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = androidx.compose.ui.graphics.Color(pageBackground),
                 ) { padding ->
                     Box(
                         modifier = Modifier
@@ -146,7 +154,7 @@ class MainActivity : ComponentActivity() {
                             },
                             onProgress = { progress = it },
                             onStateChange = { loadState = it },
-                            onThemeChange = { pageDark = it },
+                            onBackgroundChange = { pageBackground = it },
                         )
                         when (val state = loadState) {
                             LoadState.Loading -> LoadingBar(progress)
@@ -181,12 +189,12 @@ class MainActivity : ComponentActivity() {
         onCreated: (WebView) -> Unit,
         onProgress: (Float) -> Unit,
         onStateChange: (LoadState) -> Unit,
-        onThemeChange: (Boolean) -> Unit,
+        onBackgroundChange: (Int) -> Unit,
     ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
-                createWebView(context, onProgress, onStateChange, onThemeChange).also(onCreated)
+                createWebView(context, onProgress, onStateChange, onBackgroundChange).also(onCreated)
             },
         )
     }
@@ -196,7 +204,7 @@ class MainActivity : ComponentActivity() {
         context: Context,
         onProgress: (Float) -> Unit,
         onStateChange: (LoadState) -> Unit,
-        onThemeChange: (Boolean) -> Unit,
+        onBackgroundChange: (Int) -> Unit,
     ): WebView = WebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -245,12 +253,11 @@ class MainActivity : ComponentActivity() {
             override fun onPageFinished(view: WebView, url: String?) {
                 onProgress(1f)
                 onStateChange(LoadState.Ready)
-                // 页面自己决定主题；读 body 上的标记并持续观察它变化。
-                view.evaluateJavascript(READ_THEME_JS) { value ->
-                    // evaluateJavascript 的字符串结果会带 JSON 引号（"true"），要脱掉再比。
-                    onThemeChange(value?.trim('"') == "true")
+                // 读页面实际背景色，并持续观察它的变化。
+                view.evaluateJavascript(READ_BG_JS) { value ->
+                    parseArgb(value?.trim('"'))?.let(onBackgroundChange)
                 }
-                view.evaluateJavascript(OBSERVE_THEME_JS, null)
+                view.evaluateJavascript(OBSERVE_BG_JS, null)
             }
 
             override fun onReceivedError(
@@ -321,11 +328,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            /** 页面主题变化时通过 console 记号通知壳子（不引 JS 桥）。 */
+            /** 页面背景变化时通过 console 记号通知壳子（不引 JS 桥）。 */
             override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
                 val text = message.message()
-                if (text.startsWith(THEME_MARKER)) {
-                    onThemeChange(text.removePrefix(THEME_MARKER) == "dark")
+                if (text.startsWith(BG_MARKER)) {
+                    parseArgb(text.removePrefix(BG_MARKER))?.let(onBackgroundChange)
                 }
                 return false
             }
@@ -353,6 +360,36 @@ class MainActivity : ComponentActivity() {
         if (intent.resolveActivity(context.packageManager) == null) return null
         pendingCameraUri = uri
         return intent
+    }
+
+    /**
+     * 把 CSS 颜色解析成 ARGB。
+     *
+     * 只认 rgb()/rgba()/#hex；`transparent` 与全透明视为无效——那说明 body 没画底色，
+     * 真实底色在更外层，用它只会得到一片透明。
+     */
+    private fun parseArgb(raw: String?): Int? {
+        if (raw.isNullOrBlank()) return null
+        val text = raw.trim()
+        if (text == "transparent") return null
+        Regex("""rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?\s*\)""")
+            .find(text)?.let { m ->
+                val a = m.groupValues[4].takeIf { it.isNotEmpty() }?.toFloatOrNull() ?: 1f
+                if (a == 0f) return null
+                val r = m.groupValues[1].toInt()
+                val g = m.groupValues[2].toInt()
+                val b = m.groupValues[3].toInt()
+                return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        if (text.startsWith("#")) {
+            val hex = text.removePrefix("#")
+            return when (hex.length) {
+                6 -> (0xFF000000 or hex.toLong(16)).toInt()
+                8 -> hex.toLong(16).toInt()
+                else -> null
+            }
+        }
+        return null
     }
 
     private fun isPanelUrl(uri: Uri): Boolean {
@@ -422,24 +459,29 @@ class MainActivity : ComponentActivity() {
          */
         private const val PANEL_URL = "http://127.0.0.1:4097/"
 
-        /** 页面把主题写在 body[data-ds-dark-theme] 上（dsh 的 theme 包约定）。 */
-        private const val READ_THEME_JS =
-            "(function(){return document.body && document.body.hasAttribute('data-ds-dark-theme') ? 'true' : 'false'})()"
-
-        /** 主题切换后通过 console 记号告诉壳子，省掉轮询。 */
-        private const val OBSERVE_THEME_JS = """
+        /** 取页面实际背景色（rgb()/rgba()/#hex 都可能）。 */
+        private const val READ_BG_JS = """
             (function(){
-              if (window.__dshShellThemeHooked) return;
-              window.__dshShellThemeHooked = true;
+              var el = document.body || document.documentElement;
+              return getComputedStyle(el).backgroundColor || '';
+            })()
+        """
+
+        /** 背景色变化时通过 console 记号告诉壳子，省掉轮询。 */
+        private const val OBSERVE_BG_JS = """
+            (function(){
+              if (window.__dshShellBgHooked) return;
+              window.__dshShellBgHooked = true;
               var report = function(){
-                console.log('DSH_THEME:' + (document.body && document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light'));
+                var el = document.body || document.documentElement;
+                console.log('DSH_BG:' + (getComputedStyle(el).backgroundColor || ''));
               };
               report();
-              new MutationObserver(report).observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] });
+              new MutationObserver(report).observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-ds-dark-theme'] });
             })();
         """
 
-        private const val THEME_MARKER = "DSH_THEME:"
+        private const val BG_MARKER = "DSH_BG:"
     }
 }
 
